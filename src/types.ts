@@ -1,8 +1,8 @@
-export type SkillId = 'mul' | 'pct' | 'fx' | 'toman' | 'div';
+export type SkillId = 'mul' | 'pct' | 'chg' | 'fx' | 'toman' | 'two' | 'div';
 /** exact / close (within tolerance) / estimate (answered as an estimate, within the wider estimate tolerance) / wrong / skipped */
 export type Result = 'exact' | 'close' | 'estimate' | 'wrong' | 'skipped';
 export type SkillStatus = 'practise' | 'pause' | 'review';
-export type SessionMode = 'daily' | 'quick' | 'skill' | 'estimate' | 'review' | 'weak';
+export type SessionMode = 'daily' | 'quick' | 'skill' | 'estimate' | 'review' | 'weak' | 'trial';
 
 export interface Rates {
   gbpUsd: number;   // £1 = $x
@@ -55,9 +55,13 @@ export interface Session {
   ms: number;
 }
 
-export interface SkillState { level: number; status: SkillStatus; declinedAt?: string }
+export interface SkillState {
+  level: number; status: SkillStatus; declinedAt?: string;
+  /** phase-in after moving up: 1 → about 1 in 4 questions at the new level, 2 → half, 3 → three quarters, then all */
+  phase?: number; phaseN?: number; phaseOk?: number;
+}
 
-export interface ReviewItem { skill: SkillId; level: number; kind: string; due: string; step: number }
+export interface ReviewItem { skill: SkillId; level: number; kind: string; due: string; step: number; q?: Question }
 
 export interface Change { at: string; what: 'level' | 'rate' | 'setting'; label: string; by: 'you' | 'offer' | 'auto' | 'live' }
 
@@ -79,12 +83,18 @@ export interface Settings {
   tomanUnit: 'million' | 'thousand' | 'full';
   roundRates: boolean;
   rateReminderDays: number;
-  rateMode: 'manual' | 'live';        // live = £/$ and €/£ fetched daily; Toman stays manual
+  rateMode: 'manual' | 'live';        // live: £/$/€ mid-market + Toman from PoundBazar, rounded for practice
   keypad: 'phone' | 'calculator';
   theme: 'system' | 'light' | 'dark';
   quietMode: boolean;                 // no award or personal-best pop-ups
   weeklyReview: boolean;
   reminderTime: string;               // "08:15"
+}
+
+export interface LiveRates {
+  gbpUsd?: number; eurGbp?: number; gbpToman?: number;
+  fxAt?: string; tomanAt?: string; fetchedAt: string;
+  fxSource?: string; tomanSource?: string;
 }
 
 export interface PersonalBests {
@@ -94,11 +104,12 @@ export interface PersonalBests {
 }
 
 export interface State {
-  version: 2;
+  version: 3;
   settings: Settings;
   rates: Rates;
   rateHistory: Rates[];
   lastLiveFetch?: string;
+  live?: LiveRates;                   // raw live rates, before rounding for practice
   skills: Record<SkillId, SkillState>;
   attempts: Attempt[];
   sessions: Session[];

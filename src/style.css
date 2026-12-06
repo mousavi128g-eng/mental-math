@@ -267,3 +267,64 @@ button:disabled { opacity: .45; cursor: default; }
 .up { color: var(--good); font-size: 12px; font-weight: 800; } .down { color: var(--bad); font-size: 12px; font-weight: 800; }
 .row input[type=time] { width: auto; }
 .toast { z-index: 60; }
+
+.btns.three { grid-template-columns: 1fr 1.15fr 1fr; }
+.btns.three button { padding: 12px 6px; font-size: 13px; }
+
+/* ================= v0.5 clean-up: flat sections, raised only for things you tap ================= */
+.screen { gap: 14px; }
+.tile, .group, .stat, .qcard, .banner, .celebrate, .note, .award, .hint, .chartbox { box-shadow: none; }
+.tile { background: none; border-radius: 0; padding: 6px 2px 16px; border-bottom: 1px solid var(--line); }
+.tile.slim { padding: 4px 2px 12px; }
+.linky:active { box-shadow: none; opacity: .7; }
+.group { border-radius: 0; padding: 0 2px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.group + .group { border-top: 0; margin-top: 6px; }
+.stats { gap: 0; border-bottom: 1px solid var(--line); }
+.stats .stat { border: 0; padding: 8px 2px 14px; }
+.stat b { font-size: 24px; }
+.big-score { border-bottom: 1px solid var(--line); padding: 10px 0 18px; }
+.banner { border-radius: 0; padding: 4px 2px 14px; border-bottom: 1px solid var(--line); }
+.banner b { color: var(--accent); }
+.celebrate { border-bottom: 1px solid var(--line); }
+.celebrate b { color: var(--accent); }
+.hint { padding: 0; color: var(--ink-2); }
+.note { padding: 0; }
+.answer-card { box-shadow: none; padding: 6px 0; }
+
+/* lists instead of tiles: practice, menu, skill picker, awards */
+.pgrid, .skillpick, .mgrid, .awards { display: flex; flex-direction: column; gap: 0; border-top: 1px solid var(--line); }
+.pcard, .skillpick button, .mi, .award { box-shadow: none; border-radius: 0; background: none; padding: 13px 26px 13px 2px; border-bottom: 1px solid var(--line);
+  width: 100%; position: relative; flex-direction: column; align-items: flex-start; text-align: left; }
+.pcard::after, .skillpick button::after, a.mi::after, .mi[data-action="start"]::after { content: "›"; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); color: var(--ink-3); font-size: 18px; font-weight: 600; }
+.pcard:active, .skillpick button:active, .mi:active { box-shadow: none; opacity: .6; }
+.pcard b { font-size: 15px; }
+.skillpick button { flex-direction: row; align-items: center; gap: 10px; flex-wrap: wrap; }
+.skillpick small { flex-basis: 100%; padding-left: 30px; margin-top: -2px; }
+.glyph { width: 20px; text-align: center; font-size: 15px; }
+.mgrid { margin-bottom: 14px; }
+.overlay > .sheet { gap: 4px; }
+.award { padding-right: 2px; flex-direction: row; align-items: baseline; gap: 10px; }
+.award b { flex: 1; font-size: 14px; } .medal { font-size: 15px; }
+
+/* today */
+.streak { padding-top: 2px; }
+.rings svg, .ringcell svg { box-shadow: none; }
+.quick button { box-shadow: var(--raise-sm); }
+.dots i { box-shadow: none; background: var(--line); width: 11px; height: 11px; }
+.dots i.on { background: var(--accent); box-shadow: none; }
+
+/* question screen: the sum sits on the page */
+.qcard { padding: 6px 0 4px; background: none; }
+.chip { box-shadow: none; padding: 0; color: var(--ink-3); }
+.chip.soft { color: var(--accent); }
+.chips { gap: 10px; }
+
+/* small details */
+.heat i { box-shadow: none; background: color-mix(in srgb, var(--ink) 7%, var(--bg)); }
+.heat i.future { opacity: .35; }
+.legend i { box-shadow: none; background: color-mix(in srgb, var(--ink) 7%, var(--bg)); }
+.step { box-shadow: none; padding: 3px 0; margin-right: 6px; }
+.step.done { box-shadow: none; }
+.step.now { box-shadow: none; color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+.steps { gap: 2px 10px; }
+.card .ic, .tag { box-shadow: none; }

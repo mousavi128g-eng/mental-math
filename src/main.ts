@@ -1,12 +1,13 @@
 import './style.css';
 import type { Attempt, Question, Result, SessionMode, SkillId, State } from './types';
-import { SKILLS, SKILL_IDS, maxLevel, skillMeta } from './engine/skills';
+import { SKILLS, SKILL_IDS, maxLevel, skillMeta, tomanStep } from './engine/skills';
 import { derivedRates, fmt, r2, short } from './engine/generate';
 import {
   AWARDS, accuracy, addDays, applyAutoStepDown, checkAwards, day, daysBetween, dueReviews, isRight, localDay, mark, mastery, median,
   mondayOf, plan, stepUpCandidate, streak, updatePBs, updateReviews, weakest, weekSummary, type PBNews, type PlanRequest,
+  STEP_UP, endPhaseIn, newAtLevel, phaseText, settledLevel, startPhaseIn, stepUpProgress, updatePhases,
 } from './engine/logic';
-import { fetchLiveRates, freshState, load, logChange, reminderICS, save, toCSV } from './store';
+import { fetchLiveRates, freshState, load, logChange, practiceRates, reminderICS, save, toCSV } from './store';
 
 let state: State = load();
 const app = document.getElementById('app')!;
@@ -21,6 +22,8 @@ const pctTxt = (n: number | null) => (n === null ? '–' : `${n}%`);
 const secs = (ms: number) => (ms < 60000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
 const dateTxt = (iso: string, opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short' }) => new Date(iso).toLocaleDateString('en-GB', opts);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const relTime = (iso: string) => { const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  return m < 2 ? 'just now' : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
 let menuOpen = false;
 let toastQueue: string[] = [];
 
@@ -118,9 +121,11 @@ function home() {
       }).join('')}</div>
     </section>
     <a class="tile linky" href="#settings-rates">
-      <span class="label">Rates in use ${state.settings.rateMode === 'live' ? '· live' : ''}</span>
-      <span>£1 = $${fmt(state.rates.gbpUsd, 4)} · €1 = £${fmt(state.rates.eurGbp, 4)} · €1 = $${fmt(d.eurUsd, 4)}</span>
-      <span class="${age >= state.settings.rateReminderDays ? 'accent' : 'muted'}">£1 = ${fmt(state.rates.gbpToman)} Toman · set ${age === 0 ? 'today' : plural(age, 'day') + ' ago'}${age >= state.settings.rateReminderDays ? ' · tap to update' : ''}</span>
+      <span class="label">Practice rates ${state.settings.rateMode === 'live' ? '· live, rounded' : '· set by you'}</span>
+      <span>£1 ≈ $${fmt(state.rates.gbpUsd, 4)} · $1 ≈ £${fmt(d.usdGbp, 4)} · €1 ≈ £${fmt(state.rates.eurGbp, 4)}</span>
+      ${state.settings.rateMode === 'live'
+        ? `<span class="muted">£1 ≈ ${fmt(state.rates.gbpToman)} Toman${state.live?.gbpToman ? ` (PoundBazar: ${fmt(state.live.gbpToman)})` : ''}${state.lastLiveFetch ? ` · checked ${relTime(state.lastLiveFetch)}` : ''}</span>`
+        : `<span class="${age >= state.settings.rateReminderDays ? 'accent' : 'muted'}">£1 ≈ ${fmt(state.rates.gbpToman)} Toman · set ${age === 0 ? 'today' : plural(age, 'day') + ' ago'}${age >= state.settings.rateReminderDays ? ' · tap to update' : ''}</span>`}
     </a>
     ${lastAward ? `<a class="tile linky slim" href="#progress-awards"><span class="label">Latest award</span><span>${esc(AWARDS.find(a => a.id === lastAward[0])?.name ?? '')} · ${dateTxt(lastAward[1])}</span></a>` : ''}
   </main>${tabbar('home')}`;
@@ -153,9 +158,9 @@ interface Run {
   est: boolean; hint: boolean; sheet: null | 'menu' | 'quit' | 'restart'; timer?: number; advance?: number;
 }
 let run: Run | null = null;
-let lastRun: { run: Run; offer: SkillId | null; steppedDown: SkillId[]; news: PBNews[]; awards: string[] } | null = null;
+let lastRun: { run: Run; offer: SkillId | null; steppedDown: SkillId[]; news: PBNews[]; awards: string[]; phaseNews: string[]; trial?: { right: number; total: number } } | null = null;
 
-const LABELS: Record<SessionMode, string> = { daily: "Today's session", quick: 'Quick 5', skill: 'Skill drill', estimate: 'Estimation round', review: 'Review misses', weak: 'Weak spot' };
+const LABELS: Record<SessionMode, string> = { daily: "Today's session", quick: 'Quick 5', skill: 'Skill drill', estimate: 'Estimation round', trial: 'Next-level preview', review: 'Review misses', weak: 'Weak spot' };
 
 function startSession(mode: SessionMode, skill?: SkillId) {
   const req: PlanRequest = { mode, skill };
@@ -181,7 +186,7 @@ const unitSuffix = (u?: string) => (u && !unitPrefix(u) ? u : '');
 function sessionView() {
   if (!run) return home();
   const r = run, q = r.qs[r.i], s = state.settings;
-  const meta = q.kind === 'two-step' ? 'Two-step' : q.level === 0 ? 'Estimate' : `${skillMeta(q.skill).name} · Lv ${q.level}`;
+  const meta = q.level === 0 ? 'Estimate' : `${skillMeta(q.skill).name} · Lv ${q.level}`;
   const done = r.i + (r.phase === 'right' || r.phase === 'reveal' ? 1 : 0);
   const progress = (done / r.qs.length) * 100;
   const answering = r.phase === 'ask' || r.phase === 'retry';
@@ -268,7 +273,7 @@ function record(q: Question, given: number | null, result: Result, tries: number
   const a: Attempt = { id: uid(), sessionId: r.id, skill: q.skill, level: q.level, kind: q.kind, prompt: q.prompt, answer: q.answer,
     given, result, tries, ms: Math.round(ms), at: new Date().toISOString(), review: !!q.review, estimate: r.est || undefined };
   state.attempts.push(a);
-  updateReviews(state, q, result, tries);
+  if (r.mode !== 'trial') updateReviews(state, q, result, tries);
   r.rows.push({ q, given, result, tries, ms, estimate: r.est });
   persist();
 }
@@ -310,7 +315,7 @@ function next() {
 function finish() {
   if (!run) return;
   const r = run; clearInterval(r.timer); clearTimeout(r.advance);
-  let news: PBNews[] = [], awards: string[] = [];
+  let news: PBNews[] = [], awards: string[] = [], phaseNews: string[] = [];
   if (r.rows.length) {
     const sess = { id: r.id, mode: r.mode, label: r.label, startedAt: r.startedAt, endedAt: new Date().toISOString(), total: r.rows.length,
       correct: r.rows.filter(x => isRight(x.result)).length, firstTry: r.rows.filter(x => isRight(x.result) && x.tries === 1).length,
@@ -318,15 +323,31 @@ function finish() {
     state.sessions.push(sess);
     news = updatePBs(state, sess, state.attempts.filter(a => a.sessionId === r.id));
     awards = checkAwards(state).map(a => a.name);
+    if (r.mode !== 'trial') phaseNews = updatePhases(state, state.attempts.filter(a => a.sessionId === r.id));
+    applyLive();
   }
   const steppedDown = applyAutoStepDown(state);
   persist();
-  lastRun = r.rows.length ? { run: r, offer: stepUpCandidate(state), steppedDown, news, awards } : null;
+  const trial = r.mode === 'trial' && r.req.skill ? { right: r.rows.filter(x => x.result === 'exact' || x.result === 'close').length, total: r.rows.length } : undefined;
+  lastRun = r.rows.length ? { run: r, offer: trial ? r.req.skill! : stepUpCandidate(state), steppedDown, news, awards, phaseNews, trial } : null;
   run = null;
   go(lastRun ? 'done' : 'home');
 }
 
 /* ================= DONE ================= */
+function offerCard(id: SkillId, trial?: { right: number; total: number }) {
+  const sk = state.skills[id], next = sk.level + 1, p = stepUpProgress(state, id);
+  const ex = newAtLevel(state, id, next);
+  return `<section class="sheet inline">
+    <span class="label">${trial ? 'How the preview went' : 'Ready for a small step up?'}</span>
+    ${trial ? `<p><b>You got ${trial.right} of ${trial.total} at ${skillMeta(id).name.toLowerCase()} level ${next}.</b></p>`
+      : `<p><b>${skillMeta(id).name}: ${p.pct}% right first time over your last ${p.answers} answers, across ${p.sessions} sessions on ${p.days} different days.</b></p>`}
+    <p class="small">Next level: ${skillMeta(id).levels[sk.level]}. For example: <b>${esc(ex.title === 'Multiply' ? ex.prompt : ex.title)}</b>${ex.context && ex.title !== 'Multiply' ? ` <span class="muted">(${esc(ex.context)})</span>` : ''}</p>
+    <p class="muted small">If you step up, it's phased in. At first only about 1 in 4 questions for this skill come from the new level, then half, then three quarters, then all, and it only moves on while it's going well. You can step back down any time in Settings.</p>
+    <div class="btns three"><button data-action="decline" data-skill="${id}">Not yet</button><button data-action="start" data-mode="trial" data-skill="${id}">${trial ? 'Try 3 more' : 'Try 3 first'}</button><button class="p" data-action="stepup" data-skill="${id}">Step up</button></div>
+  </section>`;
+}
+
 const resultWord: Record<Result, string> = { exact: 'Correct', close: 'Close enough', estimate: 'Good estimate', wrong: 'Missed', skipped: 'Skipped' };
 
 function answerList(rows: { prompt: string; title?: string; answer: number; given: number | null; result: Result; unit?: string; hint?: string }[]) {
@@ -339,7 +360,7 @@ function answerList(rows: { prompt: string; title?: string; answer: number; give
 
 function doneView() {
   if (!lastRun) return home();
-  const { run: r, offer, steppedDown, news, awards } = lastRun;
+  const { run: r, offer, steppedDown, news, awards, phaseNews } = lastRun;
   const total = r.rows.length, correct = r.rows.filter(x => isRight(x.result)).length;
   const first = r.rows.filter(x => isRight(x.result) && x.tries === 1).length;
   const ests = r.rows.filter(x => x.result === 'estimate' || (x.estimate && isRight(x.result))).length;
@@ -354,12 +375,8 @@ function doneView() {
       <span class="muted">${first} first try${ests ? ` · ${ests} as estimates` : ''}${skipped ? ` · ${skipped} skipped` : ''} · ${secs(ms)}</span></section>
     ${!quiet && (news.length || awards.length) ? `<section class="tile celebrate"><span class="label">New</span>
       ${awards.map(a => `<p><b>Award: ${esc(a)}</b></p>`).join('')}${news.map(n => `<p><b>${esc(n.label)}</b> <span class="muted small">${esc(n.detail)}</span></p>`).join('')}</section>` : ''}
-    ${offer ? `<section class="sheet inline">
-      <span class="label">Ready for more?</span>
-      <p><b>You've hit ${state.settings.stepUpPct}%+ on ${skillMeta(offer).name.toLowerCase()} ${state.settings.stepUpSessions} sessions running.</b></p>
-      <p class="muted small">Next level: ${skillMeta(offer).levels[state.skills[offer].level]}. You can step back down any time in Settings.</p>
-      <div class="btns"><button data-action="decline" data-skill="${offer}">Not yet</button><button class="p" data-action="stepup" data-skill="${offer}">Step up</button></div>
-    </section>` : ''}
+    ${phaseNews.length ? `<section class="tile"><span class="label">Phasing in</span>${phaseNews.map(n => `<p class="small">${esc(n)}</p>`).join('')}</section>` : ''}
+    ${offer ? offerCard(offer, lastRun.trial) : ''}
     <section class="tile"><span class="label">Your answers · tap one to see how</span>
       ${answerList(r.rows.map(x => ({ prompt: x.q.prompt, title: x.q.title, answer: x.q.answer, given: x.given, result: x.result, unit: x.q.unit, hint: x.q.hint })))}</section>
     ${missed ? `<p class="muted small center">${plural(missed, 'question')} will come back in review over the next week.</p>` : ''}
@@ -415,16 +432,20 @@ function errorPatterns() {
   const since = addDays(day(), -30);
   const recent = state.attempts.filter(a => localDay(a.at) >= since);
   const out: string[] = [];
-  const rev = recent.filter(a => ['fx-usd-gbp', 'fx-gbp-eur', 'fx-usd-eur'].includes(a.kind) && a.result === 'wrong' && a.given);
-  const flipped = rev.filter(a => { const p = parseFloat(a.prompt.replace(/[^0-9.]/g, '')); const w = (p * p) / a.answer; return Math.abs(a.given! - w) / w < 0.04; }).length;
-  if (flipped) out.push(`Multiplied instead of divided on a conversion ${plural(flipped, 'time')}`);
+  const amt = (p: string) => parseFloat(p.replace(/,/g, '').replace(/^[^0-9]*/, ''));
+  const flipped = recent.filter(a => a.result === 'wrong' && a.given && (a.kind === 'fx-gbp-usd' || a.kind === 'fx-usd-gbp') && (() => {
+    const p = amt(a.prompt), wrongWay = a.kind === 'fx-gbp-usd' ? p / state.rates.gbpUsd : p * state.rates.gbpUsd;
+    return Math.abs(a.given! - wrongWay) / wrongWay < 0.06; })()).length;
+  if (flipped) out.push(`Went the wrong direction on a £/$ conversion ${plural(flipped, 'time')}. £ → $ gets bigger, $ → £ gets smaller.`);
   const zeros = recent.filter(a => a.result === 'wrong' && a.given && a.answer && [10, 0.1].some(f => Math.abs(a.given! / a.answer - f) < 0.02)).length;
   if (zeros) out.push(`Off by a zero ${plural(zeros, 'time')}`);
   const sk = recent.filter(a => a.result === 'skipped').length;
   if (sk >= 3) out.push(`Skipped ${sk} questions. Try an estimate instead next time.`);
   const byKind = new Map<string, { n: number; w: number }>();
   for (const a of recent) { const k = byKind.get(a.kind) ?? { n: 0, w: 0 }; k.n++; if (!isRight(a.result) || a.tries > 1) k.w++; byKind.set(a.kind, k); }
-  const KIND: Record<string, string> = { 'mul-2x2': '2-digit × 2-digit', 'mul-3x2': '3-digit × 2-digit', 'fx-usd-gbp': '$ → £', 'pct-change': '% change', 'pct-new': 'new value after %', 'pct-vat': 'removing VAT', 'div-estimate': 'estimating division', 'toman-to-gbp': 'Toman → £', 'mul-factor': '× 1.2 / 1.25 / 1.5' };
+  const KIND: Record<string, string> = { 'mul-x12': 'teens × 12', 'mul-teens': 'teens × teens', 'mul-low20s': 'low 20s × teens', 'mul-20s': '20s × teens', 'mul-30s': '30s × 20s',
+    'pct-15': '15% of', 'pct-25': '25% of', 'chg-up': '% increase', 'chg-down': '% decrease', 'chg-new-up': 'new value after a rise', 'chg-new-down': 'new value after a drop',
+    'fx-gbp-usd': '£ → $', 'fx-usd-gbp': '$ → £', 'fx-eur-gbp': '€ → £', 'toman-gbp': '£ → Toman', 'toman-to-gbp': 'Toman → £', 'two-£-USD': 'two-step (£ → $)' };
   [...byKind.entries()].filter(([, v]) => v.n >= 3 && v.w / v.n >= 0.3).sort((a, b) => b[1].w / b[1].n - a[1].w / a[1].n).slice(0, 3)
     .forEach(([k, v]) => out.push(`${KIND[k] ?? k}: ${Math.round((100 * v.w) / v.n)}% missed or retried`));
   return out;
@@ -485,6 +506,21 @@ function skillsView() {
   </main>${tabbar('progress')}`;
 }
 
+function stepUpTile(id: SkillId) {
+  const sk = state.skills[id], p = stepUpProgress(state, id), s = state.settings;
+  if (sk.phase) return `<section class="tile"><span class="label">Phasing in level ${sk.level}</span>
+    <p class="small">${phaseText(sk.phase)} of ${skillMeta(id).name.toLowerCase()} questions come from the new level right now. This moves on after 3 new-level answers with at least 2 right first time.</p></section>`;
+  const tick = (ok: boolean, txt: string) => `<div class="row"><span class="small">${txt}</span><span class="v ${ok ? 'up' : ''}">${ok ? '✓' : '–'}</span></div>`;
+  return `<section class="tile"><span class="label">Step-up check · level ${sk.level} → ${Math.min(sk.level + 1, maxLevel(id))}</span>
+    ${p.blocked ? `<p class="small muted">${esc(p.blocked)}</p>` : ''}
+    ${tick(p.answers >= STEP_UP.minAnswers, `At least ${STEP_UP.minAnswers} answers at this level (${p.answers})`)}
+    ${tick(p.sessions >= s.stepUpSessions, `Spread over ${s.stepUpSessions}+ sessions (${p.sessions})`)}
+    ${tick(p.days >= STEP_UP.minDays, `On ${STEP_UP.minDays}+ different days (${p.days})`)}
+    ${tick((p.pct ?? 0) >= s.stepUpPct, `${s.stepUpPct}%+ right first time, estimates not counted (${pctTxt(p.pct)})`)}
+    ${tick(p.lastClean, 'No misses in the last session')}
+    <p class="muted small">When all five are ticked, you'll be asked after a session. Nothing changes unless you say yes.</p></section>`;
+}
+
 function skillDetail(id: SkillId) {
   const s = skillMeta(id), x = skillStats(id);
   const kinds = new Map<string, { n: number; w: number; ex: string }>();
@@ -501,6 +537,7 @@ function skillDetail(id: SkillId) {
     <section class="tile"><span class="label">Levels</span>
       <div class="steps">${s.levels.map((l, i) => `<span class="step ${i + 1 < x.lv ? 'done' : i + 1 === x.lv ? 'now' : ''}">${i + 1}. ${l}</span>`).join('')}</div>
       <a class="small accent" href="#settings-difficulty">Change level</a></section>
+    ${stepUpTile(id)}
     ${misses.length ? `<section class="tile"><span class="label">Recent misses</span>${answerList(misses.map(a => ({ prompt: a.prompt, answer: a.answer, given: a.given, result: a.result })))}</section>` : ''}
     <button class="cta" data-action="start" data-mode="skill" data-skill="${id}">Practise ${s.name.toLowerCase()} (10)</button>
   </main>${tabbar('progress')}`;
@@ -576,11 +613,11 @@ function settingsHome() {
   const link = (h: string, l: string, v: string) => `<a class="row" href="#${h}"><span>${l}</span><span class="v">${v} ›</span></a>`;
   return `<main class="screen">${header('Settings')}
     <section class="group">${link('settings-difficulty', 'Difficulty', s.offerStepUps ? 'step-up offers on' : 'manual only')}
-      ${link('settings-rates', 'Exchange rates', s.rateMode === 'live' ? 'live' : rateAge() >= s.rateReminderDays ? `${rateAge()} days old` : 'up to date')}</section>
+      ${link('settings-rates', 'Exchange rates', s.rateMode === 'live' ? `live · £1 ≈ $${state.rates.gbpUsd}` : rateAge() >= s.rateReminderDays ? `${rateAge()} days old` : 'up to date')}</section>
     <section class="group">${link('settings-session', 'Sessions', `${s.sessionLength} questions`)}${link('settings-marking', 'Marking and feedback', s.retries ? `${s.retries + 1} tries` : 'answer shown after a miss')}</section>
     <section class="group">${link('settings-habit', 'Reminders and streaks', s.reminderTime)}${link('settings-display', 'Display', s.theme === 'system' ? 'System' : s.theme === 'dark' ? 'Dark' : 'Light')}
       ${link('settings-data', 'Your data', 'export, reset')}${link('help', 'How it works', '')}</section>
-    <p class="muted small center">Mental Math · v0.3</p>
+    <p class="muted small center">Mental Math · v0.5</p>
   </main>${tabbar('settings')}`;
 }
 
@@ -594,6 +631,7 @@ function difficultyView() {
           <span class="stepper"><button data-action="lv" data-skill="${m.id}" data-d="-1" aria-label="${m.name} level down" ${sk.level <= 1 ? 'disabled' : ''}>−</button>
           <b>Lv ${sk.level}</b><button data-action="lv" data-skill="${m.id}" data-d="1" aria-label="${m.name} level up" ${sk.level >= maxLevel(m.id) ? 'disabled' : ''}>+</button></span></div>
         <p class="muted small">${m.levels[sk.level - 1]}${sk.level < maxLevel(m.id) ? ` · next: ${m.levels[sk.level]}` : ' · top level'}</p>
+        ${sk.phase ? `<p class="small accent">Phasing in: ${phaseText(sk.phase)} of questions from this level (${sk.phaseN ?? 0} of 3 answers so far at this stage)</p>` : ''}
         ${seg(`status:${m.id}`, sk.status, [['practise', 'Practise'], ['review', 'Review only'], ['pause', 'Pause']])}
       </section>`; }).join('')}
     <section class="group">
@@ -609,31 +647,40 @@ function difficultyView() {
 }
 
 function ratesView() {
-  const r = state.rates, s = state.settings, d = derivedRates(r, s.roundRates), age = rateAge();
+  const r = state.rates, s = state.settings, d = derivedRates(r, s.roundRates), age = rateAge(), L = state.live;
+  const stepT = tomanStep(settledLevel(state, 'toman'));
+  const liveRow = (label: string, live: number | undefined, practice: number, dp: number, src?: string, at?: string) => `
+    <div class="row"><span>${label}<small class="sub">${live ? `Live ${fmt(live, dp)}${src ? ` · ${esc(src)}` : ''}${at ? ` · ${relTime(at)}` : ''}` : 'No live rate yet'}</small></span><span class="v"><b class="score">${fmt(practice, dp)}</b></span></div>`;
   return `<main class="screen">${backLink('settings', 'Settings')}${header('Rates')}
-    <section class="group"><div class="col"><span>£ / $ / € rates</span>${seg('rateMode', s.rateMode, [['manual', 'Set by me'], ['live', 'Live, daily']])}
-      <small class="sub">Live uses European Central Bank rates, updated once a day. Toman is always set by you.</small></div>
-      <button class="row linkish" data-action="fetch-rates">Get today's £/$/€ rates now</button></section>
+    <section class="group"><div class="col"><span>Where rates come from</span>${seg('rateMode', s.rateMode, [['live', 'Live (rounded)'], ['manual', 'Set by me']])}
+      <small class="sub">Live: £/$/€ are mid-market rates, the same kind Google shows. Toman is the latest base rate posted on PoundBazar (Telegram). Both refresh every few hours and are rounded so the maths stays doable.</small></div>
+      <button class="row linkish" data-action="fetch-rates">Check for new rates now</button></section>
+    ${s.rateMode === 'live' ? `
+    <section class="tile"><span class="label">Practice rate · used in questions</span>
+      ${liveRow('£1 ≈ $', L?.gbpUsd, r.gbpUsd, 4, L?.fxSource, L?.fxAt)}
+      ${liveRow('€1 ≈ £', L?.eurGbp, r.eurGbp, 4, L?.fxSource, L?.fxAt)}
+      ${liveRow('£1 ≈ Toman', L?.gbpToman, r.gbpToman, 0, L?.tomanSource, L?.tomanAt)}
+      <p class="muted small">Toman is rounded to the nearest ${fmt(stepT)} at your Toman level (${settledLevel(state, 'toman')}), so you multiply by ${fmt(r.gbpToman / 1e5)} and add the zeros. Higher levels round less. £/$/€ are rounded to 2 decimals${s.roundRates ? '' : ' (rounding is off, so 4 decimals)'}.</p>
+    </section>` : `
     <form class="group" id="rates-form">
       <label class="row"><span>£1 = $</span><input id="r-gbpUsd" inputmode="decimal" value="${r.gbpUsd}"></label>
       <label class="row"><span>€1 = £</span><input id="r-eurGbp" inputmode="decimal" value="${r.eurGbp}"></label>
       <label class="row"><span>£1 = Toman</span><input id="r-gbpToman" inputmode="numeric" value="${r.gbpToman}"></label>
       <button class="cta small-cta" type="submit">Save rates</button>
     </form>
-    <p class="small center ${age >= s.rateReminderDays ? 'accent' : 'muted'}">Last set ${dateTxt(r.setAt, { day: 'numeric', month: 'short', year: 'numeric' })} (${age === 0 ? 'today' : plural(age, 'day') + ' ago'}${r.source === 'live' ? ', live' : ''})</p>
+    <p class="small center ${age >= s.rateReminderDays ? 'accent' : 'muted'}">Last set ${dateTxt(r.setAt, { day: 'numeric', month: 'short', year: 'numeric' })} (${age === 0 ? 'today' : plural(age, 'day') + ' ago'})</p>`}
     <section class="tile"><span class="label">Worked out from these</span>
-      <div class="row"><span>€1 = $</span><span class="v">${fmt(d.eurUsd, 4)}</span></div>
-      <div class="row"><span>$1 = Toman</span><span class="v">${fmt(d.usdToman, 0)}</span></div>
-      <div class="row"><span>€1 = Toman</span><span class="v">${fmt(d.eurToman, 0)}</span></div></section>
+      <div class="row"><span>$1 ≈ £ (used for $ → £, "multiply by")</span><span class="v">${fmt(d.usdGbp, 4)}</span></div>
+      <div class="row"><span>€1 ≈ $</span><span class="v">${fmt(d.eurUsd, 4)}</span></div></section>
     <section class="group">
-      ${toggle('roundRates', s.roundRates, 'Round rates for mental maths', 'e.g. 1.2734 becomes 1.27')}
+      ${toggle('roundRates', s.roundRates, 'Round £/$/€ to 2 decimals', 'e.g. 1.3412 becomes 1.34')}
       <div class="col"><span>Toman answers in</span>${seg('tomanUnit', s.tomanUnit, [['million', 'Millions'], ['thousand', 'Thousands'], ['full', 'Full']])}</div>
-      <div class="row"><span>Remind me to update Toman</span><select data-num="rateReminderDays">${[3, 7, 14, 30].map(v => `<option value="${v}" ${v === s.rateReminderDays ? 'selected' : ''}>every ${v} days</option>`).join('')}</select></div>
+      ${s.rateMode === 'manual' ? `<div class="row"><span>Remind me to update Toman</span><select data-num="rateReminderDays">${[3, 7, 14, 30].map(v => `<option value="${v}" ${v === s.rateReminderDays ? 'selected' : ''}>every ${v} days</option>`).join('')}</select></div>` : ''}
     </section>
-    <section class="tile"><span class="label">Rate history</span>
-      ${[...state.rateHistory].reverse().slice(0, 10).map(h => `<div class="row"><span class="small">£1 = $${h.gbpUsd} · €1 = £${fmt(h.eurGbp, 4)} · ${short(h.gbpToman)} T</span><span class="v">${dateTxt(h.setAt)}${h.source === 'live' ? ' · live' : ''}</span></div>`).join('')}
-      <p class="muted small">Each answer is marked against the rate it was asked with, so changing rates never rewrites your history.</p></section>
-    <p id="toast-anchor"></p></main>`;
+    <section class="tile"><span class="label">Practice-rate history</span>
+      ${[...state.rateHistory].reverse().slice(0, 10).map(h => `<div class="row"><span class="small">£1 ≈ $${h.gbpUsd} · €1 ≈ £${fmt(h.eurGbp, 4)} · ${short(h.gbpToman)} T</span><span class="v">${dateTxt(h.setAt)}${h.source === 'live' ? ' · live' : ''}</span></div>`).join('')}
+      <p class="muted small">Every question shows the rate it uses, and each answer is marked against that rate, so rate changes never rewrite your history.</p></section>
+  </main>`;
 }
 
 function sessionSettingsView() {
@@ -659,7 +706,7 @@ function markingView() {
       ${toggle('showTimer', s.showTimer, 'Show a timer')}
     </section>
     <section class="group"><span class="label pad-top">Close-answer tolerance · counts as correct</span>
-      ${SKILLS.map(m => `<div class="row"><span>${m.name}</span><select data-tol="${m.id}" aria-label="${m.name} tolerance">${[0, 1, 2, 3, 5].map(v => `<option value="${v}" ${v === s.tolerance[m.id] ? 'selected' : ''}>${v === 0 ? 'exact only' : '±' + v + '%'}</option>`).join('')}</select></div>`).join('')}
+      ${SKILLS.map(m => `<div class="row"><span>${m.name}</span><select data-tol="${m.id}" aria-label="${m.name} tolerance">${[0, 1, 2, 2.5, 3, 5].map(v => `<option value="${v}" ${v === s.tolerance[m.id] ? 'selected' : ''}>${v === 0 ? 'exact only' : '±' + v + '%'}</option>`).join('')}</select></div>`).join('')}
       <div class="row"><span>Estimates<small class="sub">When you tap ≈ Estimate, or the question says an estimate is welcome</small></span><select data-num="estimateTolerance" aria-label="Estimate tolerance">${[5, 10, 15, 20].map(v => `<option value="${v}" ${v === s.estimateTolerance ? 'selected' : ''}>±${v}%</option>`).join('')}</select></div>
     </section></main>`;
 }
@@ -715,14 +762,14 @@ function helpView() {
   const qa = (q: string, a: string) => `<details class="arow"><summary><span class="aq">${q}</span></summary><div class="adet"><p class="small">${a}</p></div></details>`;
   return `<main class="screen">${backLink('settings', 'Settings')}${header('How it works')}
     <section class="tile">
-      ${qa('How is an answer marked?', `Exact is correct. Within ±${s.tolerance.mul}% also counts as correct (adjust per skill in Marking), and you'll see the exact figure. A stray zero is always wrong.`)}
+      ${qa('How is an answer marked?', `Multiplication and percentages need the exact answer. Conversions and two-step questions count as correct within ±${s.tolerance.fx}%, like "c 63" for £50 → $63.50, and you'll see the exact figure. A stray zero is always wrong. You can change all of this per skill in Marking.`)}
       ${qa('What does ≈ Estimate do?', `Tap it before answering when you only want to estimate. Within ±${s.estimateTolerance}% counts as a good estimate. Estimates count as correct, but they build mastery a bit more slowly than exact answers, so step-ups still need precise answers. Some questions say "Estimate welcome", and those accept estimates automatically.`)}
       ${qa('What happens when I get one wrong?', 'You see the correct answer and a short explanation, then tap Next. The same kind of question comes back in review after 1, 3 and 7 days until you get it right first time. You can allow retries in Marking.')}
       ${qa('Can I skip?', 'Yes. Tap Skip, or use ⋯ during a session. You\'ll see the answer and the method, and it goes into review.')}
-      ${qa('How do levels go up?', `Never on their own. After ${s.stepUpPct}%+ first-try accuracy for ${s.stepUpSessions} sessions at a level, you're offered a step-up. You can also set any level by hand in Difficulty.`)}
+      ${qa('How do levels go up?', `Very slowly, and only if you say yes. Each level changes one thing. You're asked about a step up only when, at your current level, you have at least ${STEP_UP.minAnswers} answers across ${s.stepUpSessions}+ sessions on ${STEP_UP.minDays}+ different days, ${s.stepUpPct}%+ right first time (estimates don't count), and no misses in your last session for that skill. Only one skill is offered at a time. You can tap Try 3 first to preview the next level. If you step up, the new level is phased in: about 1 in 4 questions, then half, then three quarters, then all, moving on only after 2 of 3 new-level answers are right. Each skill's page shows its step-up checklist.`)}
       ${qa('What is mastery?', 'Your first-try accuracy over your last 30 answers at the current level, with recent answers counting more.')}
       ${qa('How do streak freezes work?', 'One missed day per week is covered automatically, so a busy day doesn\'t reset your streak.')}
-      ${qa('Where do the rates come from?', 'Your own practice rates, or live £/$/€ rates from the European Central Bank (Settings › Exchange rates). Every currency question shows the rate it uses.')}
+      ${qa('Where do the rates come from?', 'Live by default. £/$/€ are mid-market rates (the kind Google shows), and £ → Toman is the latest base rate on the PoundBazar Telegram channel. They refresh every few hours and are rounded for mental maths: £/$/€ to 2 decimals, Toman to a step that suits your level (nearest 50,000 at level 2). Every question shows the rate it uses. You can switch to your own rates in Settings › Exchange rates.')}
     </section></main>`;
 }
 
@@ -769,7 +816,7 @@ function setSetting(name: string, val: string) {
   } else {
     const before = s[name]; const v = ['sessionLength', 'retries'].includes(name) ? Number(val) : val; if (before === v) return;
     s[name] = v; logChange(state, 'setting', `${name}: ${before} → ${v}`);
-    if (name === 'rateMode' && v === 'live') void refreshLiveRates(true);
+    if (name === 'rateMode' && v === 'live') { applyLive(); void refreshLiveRates(true); }
   }
   persist(); render();
 }
@@ -785,14 +832,25 @@ function setRates(next: { gbpUsd: number; eurGbp: number; gbpToman: number }, so
   persist();
 }
 
+/** Re-derive practice rates from the last live rates (e.g. after the Toman level changes) */
+function applyLive(quiet = true) {
+  if (state.settings.rateMode !== 'live' || !state.live) return;
+  const next = practiceRates(state.live, state.rates, settledLevel(state, 'toman'), state.settings.roundRates);
+  if (next.gbpUsd !== state.rates.gbpUsd || next.eurGbp !== state.rates.eurGbp || next.gbpToman !== state.rates.gbpToman) {
+    setRates(next, 'live');
+    if (!quiet) toast(`Rates updated: £1 = $${state.rates.gbpUsd} · £1 = ${fmt(state.rates.gbpToman)} Toman`);
+  }
+}
+
 async function refreshLiveRates(force = false) {
-  if (!force && (state.settings.rateMode !== 'live' || (state.lastLiveFetch && Date.now() - Date.parse(state.lastLiveFetch) < 20 * 3600e3))) return;
+  if (!force && (state.settings.rateMode !== 'live' || (state.lastLiveFetch && Date.now() - Date.parse(state.lastLiveFetch) < 3 * 3600e3))) return;
   const live = await fetchLiveRates();
-  if (!live) { if (force) toast("Couldn't reach the rates service. Try again later."); return; }
-  const round = state.settings.roundRates;
+  if (!live) { if (force) toast("Couldn't reach the rates. Using the last ones saved."); return; }
   state.lastLiveFetch = new Date().toISOString();
-  setRates({ gbpUsd: round ? r2(live.gbpUsd) : +live.gbpUsd.toFixed(4), eurGbp: round ? r2(live.eurGbp) : +live.eurGbp.toFixed(4), gbpToman: state.rates.gbpToman }, 'live');
-  if (force) toast(`Updated: £1 = $${state.rates.gbpUsd}, €1 = £${state.rates.eurGbp}`);
+  state.live = { ...state.live, ...Object.fromEntries(Object.entries(live).filter(([, v]) => v !== undefined)) } as State['live'];
+  persist();
+  if (state.settings.rateMode === 'live') applyLive(!force); else if (force) toast('Live rates fetched. Switch to Live to use them.');
+  if (force && state.settings.rateMode === 'live') toast(`Live rates: £1 = $${fmt(live.gbpUsd ?? state.rates.gbpUsd, 4)} · £1 = ${fmt(live.gbpToman ?? state.rates.gbpToman)} Toman`);
   render();
 }
 
@@ -825,14 +883,16 @@ app.addEventListener('click', e => {
     case 'quit-yes': finish(); break;
     case 'stepup': case 'decline': {
       const id = t.dataset.skill as SkillId; const sk = state.skills[id];
-      if (a === 'stepup' && sk.level < maxLevel(id)) { logChange(state, 'level', `${skillMeta(id).name} Lv ${sk.level} → ${sk.level + 1}`, 'offer'); sk.level++; checkAwards(state); }
+      if (a === 'stepup' && sk.level < maxLevel(id)) { logChange(state, 'level', `${skillMeta(id).name} Lv ${sk.level} → ${sk.level + 1}`, 'offer'); sk.level++; startPhaseIn(state, id); checkAwards(state); }
       else sk.declinedAt = day();
-      if (lastRun) lastRun.offer = null; persist(); render(); toast(a === 'stepup' ? `${skillMeta(id).name} is now level ${sk.level}.` : 'OK. Asking again in a week.'); break;
+      if (lastRun) lastRun.offer = null; persist(); render(); toast(a === 'stepup' ? `${skillMeta(id).name} level ${sk.level} is phasing in: about 1 in 4 questions to start.` : 'OK. Asking again in a week at the earliest.'); break;
     }
     case 'lv': {
       const id = t.dataset.skill as SkillId; const sk = state.skills[id]; const to = sk.level + Number(t.dataset.d);
       if (to < 1 || to > maxLevel(id)) return;
-      logChange(state, 'level', `${skillMeta(id).name} Lv ${sk.level} → ${to}`); sk.level = to; persist(); render(); break;
+      logChange(state, 'level', `${skillMeta(id).name} Lv ${sk.level} → ${to}`); sk.level = to;
+      if (Number(t.dataset.d) > 0) startPhaseIn(state, id); else endPhaseIn(state, id);
+      if (id === 'toman') applyLive(false); persist(); render(); break;
     }
     case 'week-prev': weekOffset = (weekOffset ?? 0) - 1; render(); break;
     case 'week-next': if ((weekOffset ?? 0) < 0) { weekOffset = (weekOffset ?? 0) + 1; render(); } break;
@@ -912,6 +972,7 @@ window.addEventListener('hashchange', () => { menuOpen = false; render(); });
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', render);
 render();
 void refreshLiveRates();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void refreshLiveRates(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').then(reg => reg.update()).catch(() => {}));
