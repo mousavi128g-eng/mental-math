@@ -7,6 +7,9 @@ A calm, ten-minute daily drill for the maths that comes up at work and at home: 
 2. Tap **Share → Add to Home Screen**.
 3. Open it from the home screen. It runs full screen and works offline.
 
+## Questions (v0.4)
+The question bank follows the practice chat (sessions 1–22). Today's session uses the same 10-question pattern: multiply · £→$ · % of · multiply · £→Toman · multiply · % change · $→£ · two-step · multiply. It uses the same rates (£1 ≈ $1.27, $→£ × 0.79, €1 ≈ £0.85, £1 ≈ 300,000 Toman) and the same small steps between levels. You start where the chat left off (low 20s × teens, 15%/25%, increase or decrease, one two-step), and nothing steps up unless you accept.
+
 ## What's in this version (v0.3: blueprint phases 1 to 3)
 - **Clear questions:** every question has a one-line instruction, shows the rate it uses (e.g. £1 = $1.27) and puts the unit next to the answer.
 - **Wrong answers:** you see the correct answer and a short explanation, then tap Next. Retries are optional in Settings.
